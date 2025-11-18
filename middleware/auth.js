@@ -34,9 +34,22 @@ const authenticateToken = async (req, res, next) => {
     next();
   } catch (error) {
     console.error('Auth middleware error:', error);
+    
+    // Provide more specific error messages
+    let errorMessage = 'Invalid or expired token';
+    if (error.name === 'JsonWebTokenError') {
+      if (error.message === 'invalid signature') {
+        errorMessage = 'Token signature is invalid. Please log in again.';
+      } else if (error.message === 'jwt malformed') {
+        errorMessage = 'Token format is invalid. Please log in again.';
+      }
+    } else if (error.name === 'TokenExpiredError') {
+      errorMessage = 'Token has expired. Please log in again.';
+    }
+    
     return res.status(403).json({ 
       success: false, 
-      message: 'Invalid or expired token' 
+      message: errorMessage 
     });
   }
 };

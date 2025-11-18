@@ -1,4 +1,9 @@
 const express = require('express');
+const https = require('https');
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
 const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
@@ -35,7 +40,7 @@ app.use('/api/', limiter);
 app.use(cors({
   origin: process.env.NODE_ENV === 'production' 
     ? ['https://yourdomain.com'] // Replace with your production domain
-    : ['http://localhost:3000', 'http://127.0.0.1:3000'],
+    : ['http://localhost:3000', 'http://127.0.0.1:3000', 'https://localhost:3000', 'https://127.0.0.1:3000'],
   credentials: true
 }));
 
@@ -111,34 +116,112 @@ app.use((error, req, res, next) => {
   });
 });
 
+// Get local IP address
+const getLocalIP = () => {
+  const interfaces = os.networkInterfaces();
+  for (const name of Object.keys(interfaces)) {
+    for (const iface of interfaces[name]) {
+      // Skip internal (loopback) and non-IPv4 addresses
+      if (iface.family === 'IPv4' && !iface.internal) {
+        return iface.address;
+      }
+    }
+  }
+  return 'localhost';
+};
+
 // Start server
-// const PORT = config.port;
 const PORT = process.env.PORT || 5000;
+const HTTPS_PORT = config.httpsPort;
 const NODE_ENV = process.env.NODE_ENV || "development";
+const ENABLE_HTTPS = config.enableHttps;
 
 // Conditionally choose host based on environment
 const HOST = NODE_ENV === "development" ? "localhost" : "0.0.0.0";
+const LOCAL_IP = getLocalIP();
 
-const server = app.listen(PORT, HOST, () => {
-  console.log(`🚀 Server running on ${HOST}:${PORT} in ${NODE_ENV} mode`);
-  console.log(`📊 Health check: http://${HOST}:${PORT}/health`);
-  console.log(`🔗 API Base URL: http://${HOST}:${PORT}/api`);
+// Start HTTP server
+const httpServer = http.createServer(app);
+httpServer.listen(PORT, HOST === "localhost" ? "0.0.0.0" : HOST, () => {
+  console.log(`🚀 HTTP Server running in ${NODE_ENV} mode`);
+  console.log(`📊 Health check:`);
+  console.log(`   - http://localhost:${PORT}/health`);
+  if (LOCAL_IP !== 'localhost') {
+    console.log(`   - http://${LOCAL_IP}:${PORT}/health`);
+  }
+  console.log(`🔗 API Base URL:`);
+  console.log(`   - http://localhost:${PORT}/api`);
+  if (LOCAL_IP !== 'localhost') {
+    console.log(`   - http://${LOCAL_IP}:${PORT}/api`);
+  }
 });
+
+// Start HTTPS server if enabled
+let httpsServer = null;
+if (ENABLE_HTTPS) {
+  const certPath = path.join(__dirname, 'certs', 'cert.pem');
+  const keyPath = path.join(__dirname, 'certs', 'key.pem');
+  
+  if (fs.existsSync(certPath) && fs.existsSync(keyPath)) {
+    const httpsOptions = {
+      cert: fs.readFileSync(certPath),
+      key: fs.readFileSync(keyPath)
+    };
+    
+    httpsServer = https.createServer(httpsOptions, app);
+    httpsServer.listen(HTTPS_PORT, HOST === "localhost" ? "0.0.0.0" : HOST, () => {
+      console.log(`\n🔒 HTTPS Server running in ${NODE_ENV} mode`);
+      console.log(`📊 Health check:`);
+      console.log(`   - https://localhost:${HTTPS_PORT}/health`);
+      if (LOCAL_IP !== 'localhost') {
+        console.log(`   - https://${LOCAL_IP}:${HTTPS_PORT}/health`);
+      }
+      console.log(`🔗 API Base URL:`);
+      console.log(`   - https://localhost:${HTTPS_PORT}/api`);
+      if (LOCAL_IP !== 'localhost') {
+        console.log(`   - https://${LOCAL_IP}:${HTTPS_PORT}/api`);
+      }
+      console.log(`\n✅ Share HTTPS URL with others:`);
+      if (LOCAL_IP !== 'localhost') {
+        console.log(`   https://${LOCAL_IP}:${HTTPS_PORT}`);
+      } else {
+        console.log(`   https://localhost:${HTTPS_PORT}`);
+      }
+    });
+  } else {
+    console.warn(`⚠️  HTTPS enabled but certificates not found!`);
+    console.warn(`   Certificate path: ${certPath}`);
+    console.warn(`   Key path: ${keyPath}`);
+    console.warn(`   Run: npm run generate-ssl to create certificates`);
+    console.warn(`   Or set ENABLE_HTTPS=false in .env to disable HTTPS`);
+  }
+} else {
+  console.log(`ℹ️  HTTPS is disabled. Set ENABLE_HTTPS=true in .env to enable`);
+}
 // Graceful shutdown
-process.on('SIGTERM', () => {
-  console.log('SIGTERM received. Shutting down gracefully...');
-  server.close(() => {
-    console.log('Process terminated');
-    process.exit(0);
+const shutdown = () => {
+  console.log('Shutting down gracefully...');
+  httpServer.close(() => {
+    console.log('HTTP server closed');
+    if (httpsServer) {
+      httpsServer.close(() => {
+        console.log('HTTPS server closed');
+        process.exit(0);
+      });
+    } else {
+      process.exit(0);
+    }
   });
+};
+
+process.on('SIGTERM', () => {
+  console.log('SIGTERM received.');
+  shutdown();
 });
 
 process.on('SIGINT', () => {
-  console.log('SIGINT received. Shutting down gracefully...');
-  server.close(() => {
-    console.log('Process terminated');
-    process.exit(0);
-  });
+  console.log('SIGINT received.');
+  shutdown();
 });
 
 module.exports = app;
